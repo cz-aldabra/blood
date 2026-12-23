@@ -196,10 +196,24 @@ priv fn emit_multi_vimgrep_block(
         }
         return
     }
+    if opts.replace is .Some(tpl) {
+        let caps = line_captures_for(chunk, tpl, e)
+        let (rendered, spans) = replace_line_with_spans(chunk, blk.subs.view_of(), caps, tpl, e)
+        emit_multi_vimgrep_rows(mut out, shown.view_of(), rendered.view_of(), blk, spans.view_of(), opts, fmt, e)
+    } else {
+        emit_multi_vimgrep_rows(mut out, shown.view_of(), chunk, blk, blk.subs.view_of(), opts, fmt, e)
+    }
+}
+
+/// Match coordinates refer to the displayed block, so a replacement may change both
+/// the first physical line of a match and the columns of later matches.
+priv fn emit_multi_vimgrep_rows(
+    mut out: std.bytes.Bytes, shown: [u8], chunk: [u8], blk: MultiBlock,
+    spans: [Submatch], opts: Options, fmt: Format, e: Engine,
+) {
     let prev_off: u64 = 0
     let cur_ln: u64 = blk.first_line
-    for k in 0..blk.subs.len() {
-        let sm: Submatch = blk.subs[k]
+    for sm in spans {
         if sm.start >= prev_off {
             cur_ln += count_byte_avx2(chunk[prev_off..sm.start], NL)
         } else {
@@ -208,6 +222,8 @@ priv fn emit_multi_vimgrep_block(
         prev_off = sm.start
         let ln: u64 = cur_ln
         let ls: u64 = line_begin(chunk, sm.start)
+        // A deletion at a line boundary has no displayed line to intersect.
+        if opts.replace is .Some(_) && (sm.end == ls || sm.start == chunk.len) { continue }
         let nl: u64 = std.bytes.find_byte(chunk, ls, chunk.len, NL)
         let full_le: u64 = if nl < chunk.len { nl + 1 } else { chunk.len }
         let line_slice: [u8] = chunk[ls..full_le]
@@ -216,7 +232,8 @@ priv fn emit_multi_vimgrep_block(
         let raw_hi: u64 = if sm.end < te { sm.end - ls } else { te - ls }
         let rel_hi: u64 = if raw_hi > rel_lo { raw_hi } else { rel_lo }
         let row_sub: Vec<Submatch> = [Submatch { start: rel_lo, end: rel_hi }]
-        emit_multi_physical_line(mut out, shown.view_of(), ln, .Some(rel_lo + 1), blk.start + sm.start, line_slice, row_sub.view_of(), .Match, opts, fmt, e, true)
+        let offset = if opts.replace is .Some(_) { ls } else { sm.start }
+        emit_multi_physical_line(mut out, shown, ln, .Some(rel_lo + 1), blk.start + offset, line_slice, row_sub.view_of(), .Match, opts, fmt, e, true)
     }
 }
 
@@ -253,19 +270,7 @@ priv fn emit_multi_replace_block(
 ) -> bool {
     let chunk: [u8] = data[blk.start..blk.full_end]
     let caps: buf<regex.Captures> = line_captures_for(chunk, tpl, e)
-    let rendered: std.bytes.Bytes = std.bytes.Bytes.with_capacity(chunk.len + tpl.len)
-    let rep_subs: Vec<Submatch> = Vec.with_capacity(blk.subs.len())
-    let at: u64 = 0
-    let pcre_cur: PcreReplayCursor = PcreReplayCursor {}
-    for k in 0..blk.subs.len() {
-        let sm: Submatch = blk.subs[k]
-        if sm.start > at { std.bytes.Bytes.push_bytes(mut rendered, chunk[at..sm.start]) }
-        let rs: u64 = rendered.len()
-        push_expanded_match_cur(mut rendered, chunk, sm, k, caps, tpl, e, mut pcre_cur)
-        rep_subs.push(Submatch { start: rs, end: rendered.len() })
-        at = sm.end
-    }
-    if at < chunk.len { std.bytes.Bytes.push_bytes(mut rendered, chunk[at..chunk.len]) }
+    let (rendered, rep_subs) = replace_line_with_spans(chunk, blk.subs.view_of(), caps, tpl, e)
     let rv: [u8] = rendered.view_of()
     if rv.len() == 0 { return open_line }
     let first_nl: u64 = std.bytes.find_byte(rv, 0, rv.len(), NL)
@@ -332,7 +337,7 @@ priv fn emit_multi_json_block(
 /// Returns whether the block left its final output line unterminated (`-r` only).
 priv fn emit_multi_block_human(
     mut out: std.bytes.Bytes, path: [u8], data: [u8], blk: MultiBlock,
-    opts: Options, fmt: Format, e: Engine, allow_whole_fallback: bool, open_line: bool,
+    opts: Options, fmt: Format, e: Engine, allow_whole_fallback: bool, open_line: bool, tail: Option<MSpan>,
 ) -> bool {
     if opts.only_matching {
         if open_line { push_line_term(mut out, fmt) }
@@ -341,7 +346,16 @@ priv fn emit_multi_block_human(
     }
     if opts.vimgrep {
         if open_line { push_line_term(mut out, fmt) }
-        emit_multi_vimgrep_block(mut out, path, data, blk, opts, fmt, e, allow_whole_fallback)
+        // With -m, finish a replacement starting on a selected line even when the
+        // capture ends on the next line. Leave the context and search limits intact.
+        if tail is .Some(sp) && sp.start >= blk.start && sp.start < blk.full_end && sp.end > blk.full_end {
+            let extended = blk.clone()
+            extended.subs.push(Submatch { start: sp.start - blk.start, end: sp.end - blk.start })
+            extended.full_end = sp.block_end
+            emit_multi_vimgrep_block(mut out, path, data, extended, opts, fmt, e, allow_whole_fallback)
+        } else {
+            emit_multi_vimgrep_block(mut out, path, data, blk, opts, fmt, e, allow_whole_fallback)
+        }
         return false
     }
     if opts.replace is Option.Some(tpl) {
@@ -435,7 +449,7 @@ priv fn emit_multi_after_tail(
         let blk: MultiBlock = MultiBlock { start, full_end: pos, first_line, line_count: 1, subs: std.mem.take(mut line.matches) }
         if opts.json {
             emit_multi_json_block(mut out, path, data, blk, opts, e)
-        } else if emit_multi_block_human(mut out, path, data, blk, opts, fmt, e, true, false) {
+        } else if emit_multi_block_human(mut out, path, data, blk, opts, fmt, e, true, false, .None) {
             push_line_term(mut out, fmt)
         }
     }
@@ -537,7 +551,12 @@ priv fn search_multiline_slice_with(
         return scan_multiline_plain_human(data, opts, e, limit, mut sink)?
     }
     let raw_spans: Vec<MSpan> = collect_multiline_spans(data, opts, e)?
-    let ms: MultiScan = build_multi_scan(data, raw_spans.view_of(), limit, !opts.invert)
+    // A replacement can remove or insert newlines across adjacent vimgrep rows.
+    let join_adjacent = opts.vimgrep && opts.replace is .Some(_) && !opts.only_matching && !opts.invert && !opts.json
+    let ms: MultiScan = build_multi_scan(data, raw_spans.view_of(), limit, !opts.invert, join_adjacent)
+    let replay_tail: Option<MSpan> = if join_adjacent && ms.budget_hit && ms.total_matches < raw_spans.len() {
+        .Some(raw_spans[ms.total_matches])
+    } else { .None }
 
     if opts.invert {
         let inv: Scan = build_inverted_multiline_scan(data, ms, limit, opts.crlf)
@@ -676,7 +695,7 @@ priv fn search_multiline_slice_with(
             if opts.json {
                 emit_multi_json_block(mut sink, path, data, blk, opts, e)
             } else {
-                open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line)
+                open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line, replay_tail)
             }
             pos = blk.full_end
             ln = blk.first_line + blk.line_count
@@ -749,7 +768,7 @@ priv fn search_multiline_slice_with(
             emit_multi_json_block(mut sink, path, data, blk, opts, e)
         } else {
             if open_line && blk.start > emitted_end { push_line_term(mut sink, fmt); open_line = false }
-            open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line)
+            open_line = emit_multi_block_human(mut sink, path, data, blk, opts, fmt, e, ms.total_matches == 0, open_line, replay_tail)
         }
         emitted_end = blk.full_end
         emitted_ln = blk.first_line + blk.line_count
@@ -917,7 +936,7 @@ priv fn run_multiline_binary_buf(
     }
     let matched: bool = if opts.invert {
         let spans: Vec<MSpan> = collect_multiline_spans(buf.view_of(), opts, e)?
-        let ms: MultiScan = build_multi_scan(buf.view_of(), spans.view_of(), .None, false)
+        let ms: MultiScan = build_multi_scan(buf.view_of(), spans.view_of(), .None, false, false)
         build_inverted_multiline_scan(buf.view_of(), ms, .Some(1), opts.crlf).lines.len() > 0
     } else {
         scan_multiline_summary(buf.view_of(), opts, e, Shape.Quiet, .Some(1), false)?.blocks > 0

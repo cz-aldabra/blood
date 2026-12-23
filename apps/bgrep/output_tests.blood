@@ -1566,6 +1566,27 @@ test "top8 #2: -U / --multiline and --multiline-dotall across plain, -n, -o, -c,
     assert o_fix == "alpha\nbeta\n"
 }
 
+test "multiline vimgrep expands replacements before locating rows and columns" {
+    let (_, capture) = cli_run_slice(["-U", "--vimgrep", "-r", "$2-$1", r"(foo)\n(bar)"],
+        "prefix foo\nbar tail\n", "f.txt", true)?
+    assert capture == "f.txt:1:8:prefix bar-foo tail\n"
+
+    let input = "skip\nprefix foo\nbar foo\nbar tail\n"
+    let (_, shorter) = cli_run_slice(["-U", "--vimgrep", "-b", "-r", "X", r"foo\nbar"], input, "f.txt", true)?
+    assert shorter == "f.txt:2:8:5:prefix X X tail\nf.txt:2:10:5:prefix X X tail\n"
+    let (_, split) = cli_run_slice(["-U", "--vimgrep", "-b", "-r", "X\nY", r"foo\nbar"], input, "f.txt", true)?
+    assert split == "f.txt:2:8:5:prefix X\nf.txt:3:3:14:Y X\n"
+    let (_, limited) = cli_run_slice(["-U", "--vimgrep", "-b", "-m1", "-r", "X", r"foo\nbar"], input, "f.txt", true)?
+    assert limited == shorter
+    let (_, removed) = cli_run_slice(["-U", "--vimgrep", "-r", "", r"foo\nbar"], "foo\nbar\n", "f.txt", true)?
+    assert removed == ""
+
+    // Adjacent matches share rewritten line numbers. After a gap the input positions resume.
+    let (_, adjacent) = cli_run_slice(["-U", "--vimgrep", "-b", "-r", "X", r"foo\nbar"],
+        "foo\nbar\nfoo\nbar\nskip\nfoo\nbar\n", "f.txt", true)?
+    assert adjacent == "f.txt:1:1:0:X\nf.txt:2:1:2:X\nf.txt:6:1:21:X\n"
+}
+
 test "multiline output keeps shown and JSON paths across match, context, replace, and JSON" {
     let input: str = "head\nfoo\nbar\ntail\n"
     let pat: str = "foo\\nbar"

@@ -613,8 +613,9 @@ pub fn scan_records_positive(data: [u8], opts: Options, e: Engine, limit: Option
 }
 
 /// Groups raw multiline spans into coalesced whole-line [[MultiBlock]]s, computing 1-based line
-/// numbers, `-c` step counts, and `-m` block budgets in one linear pass.
-priv fn build_multi_scan(data: [u8], spans: [MSpan], limit: Option<u64>, apply_limit: bool) -> MultiScan {
+/// numbers, `-c` step counts, and `-m` block budgets in one linear pass. With
+/// `join_adjacent`, neighboring lines share one coordinate space for replacement output.
+priv fn build_multi_scan(data: [u8], spans: [MSpan], limit: Option<u64>, apply_limit: bool, join_adjacent: bool) -> MultiScan {
     let blocks: Vec<MultiBlock> = Vec.new()
     let c_steps: u64 = 0
     let limit_hits: u64 = 0
@@ -633,7 +634,8 @@ priv fn build_multi_scan(data: [u8], spans: [MSpan], limit: Option<u64>, apply_l
             break true
         }
         let ls: u64 = if extends { 0 } else { line_begin(data, sp.start) }
-        if extends || (nb > 0 && ls < blocks[nb - 1].full_end) {
+        let adjacent = join_adjacent && nb > 0 && ls == blocks[nb - 1].full_end
+        if extends || adjacent || (nb > 0 && ls < blocks[nb - 1].full_end) {
             let bidx: u64 = nb - 1
             let old_end: u64 = blocks[bidx].full_end
             let bstart: u64 = blocks[bidx].start

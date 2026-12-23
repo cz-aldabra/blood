@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed `-U --vimgrep -r` printing the original line when a match spans lines.
+  Columns and line numbers now follow the rewritten text.
+
 ## 0.1.9 — 2026-12-15
 
 - Ignore files that are FIFOs or unbounded devices such as `/dev/zero` are skipped instead of hanging.
