@@ -145,13 +145,15 @@ priv fn emit_multi_only_block(
             let nl: u64 = std.bytes.find_byte(span_bytes, at, span_bytes.len, NL)
             let seg_end: u64 = nl
             if opts.crlf && seg_end > at && span_bytes[seg_end - 1] == 13u8 { seg_end -= 1 }
-            let seg: [u8] = if fmt.trim { ltrim_ascii_ws(span_bytes[at..seg_end]) } else { span_bytes[at..seg_end] }
-            if (opts.replace is Option.None) && sm.end > sm.start && seg_end == at {
+            // Skip empty segments of the expanded match before --trim. A segment
+            // containing only spaces still gets a row, even if trimming erases it.
+            if seg_end == at {
                 if nl >= span_bytes.len { break }
                 at = nl + 1
                 seg_idx += 1
                 continue
             }
+            let seg: [u8] = if fmt.trim { ltrim_ascii_ws(span_bytes[at..seg_end]) } else { span_bytes[at..seg_end] }
             push_match_prefix(mut out, shown.view_of(), base_ln + seg_idx, .Some(first_col_val), match_off, field_sep_bytes(opts), fmt)
             if fmt.max_columns is Option.Some(max_col) {
                 if seg.len > max_col {

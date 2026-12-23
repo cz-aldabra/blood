@@ -1271,6 +1271,18 @@ test "--context-separator consumes a following --no-config as its value (config 
     assert match o.context_separator { Option.Some(s) => s == "--no-config", Option.None => false }
 }
 
+test "-Uo skips empty segments without losing the hit or later line numbers" {
+    let (hit, anchors) = cli_run_slice(["-U", "-o", "-n", "^"], "foo\nbar\n", "f.txt", true)?
+    assert hit.matched && anchors == ""
+    let (_, mixed) = cli_run_slice(["-U", "-o", "-n", r"foo\nbar|$"], "foo\nbar\nother\n", "f.txt", true)?
+    assert mixed == "1:foo\n2:bar\n"
+
+    let (deleted, empty) = cli_run_slice(["-U", "-o", "-r", "", r"foo\nbar"], "foo\nbar\n", "f.txt", true)?
+    assert deleted.matched && empty == ""
+    let (_, split) = cli_run_slice(["-U", "-o", "-n", "-r", "X\n\nY", r"foo\nbar"], "foo\nbar\n", "f.txt", true)?
+    assert split == "1:X\n3:Y\n"
+}
+
 test "-Uo --trim emits whitespace-only segments instead of dropping them" {
     let o: Options = argv_opts(["-I", "-N", "-Uo", "--trim", "   "])?
     assert whole_out("   foo\n", o)? == "\n"
