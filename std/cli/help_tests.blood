@@ -642,6 +642,31 @@ test "default action shadowing -h, --help, -V, and --version suppresses builtins
     assert under_h2.contains("--ver, --version") && !under_h2.contains("Print version")
 }
 
+test "help tips respect flags and aliases that claim the next help tier" {
+    let s = cli.root("app", "")
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "guide", .Flag, cli.Attrs {
+        role: .Flag { aliases: ["--help"] },
+    })
+    let run = cli.sub(mut s, cli.ROOT_CMD, "run", "")
+    let _ = cli.arg(mut s, run, "details", .Flag, cli.Attrs {
+        role: .Flag {}, short_help: false,
+    })
+    let _ = cli.arg(mut s, run, "secret", .Flag, cli.Attrs {
+        role: .Flag {}, hidden: true,
+    })
+    assert accepts_argv(s, ["run", "--help"])
+    assert cli.help(s, run, .Short).contains("Run 'app run --help-all' for the full reference.")
+    assert !accepts_argv(s, ["run", "--help-all"])
+    assert cli.help(s, run, .All).contains("--details")
+
+    let _ = cli.arg(mut s, run, "guide_all", .Flag, cli.Attrs {
+        role: .Flag { long: "help-all" },
+    })
+    assert accepts_argv(s, ["run", "--help-all"])
+    assert !cli.help(s, run, .Short).contains("Run '")
+    assert !cli.help(s, run, .Long).contains("Run '")
+}
+
 test "child explicit negate does not hide outer direct option, and filtered rows handle aliases and negate fallback" {
     let s: cli.Spec = cli.root("app", "Root.")
     let _ = cli.arg(mut s, cli.ROOT_CMD, "mode", .Flag, cli.Attrs {
