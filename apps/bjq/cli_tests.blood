@@ -456,6 +456,15 @@ test "--raw-output0 NUL-terminates values and refuses a NUL inside one" {
     }
 }
 
+test "@csv and @html escape embedded NUL before --raw-output0 writes the terminator" {
+    provide { std.sys.MemFs } {
+        let csv = cli_text("[\"a\\u0000b\",\"\\u0000\\\"\\u0000\"]", ["--raw-output0", "@csv"])?
+        assert csv == (0u8, "\"a\\0b\",\"\\0\"\"\\0\"\u{0000}", "")
+        let html = cli_text("\"\\u0000<&\\u0000\"", ["--raw-output0", "@html"])?
+        assert html == (0u8, "\\0&lt;&amp;\\0\u{0000}", "")
+    }
+}
+
 test "-R streams across files, -s map keeps its fast plan and ARGS is protected" {
     provide { std.sys.MemFs } {
         std.sys.write_text("f1.txt", "a\nb")?
