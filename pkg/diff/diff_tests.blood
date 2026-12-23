@@ -1611,6 +1611,19 @@ priv fn assert_same_ok_across_threshold(base: [u8], patch: [u8], want: [u8]) fai
     assert std.bytes.eq(pub_ok.view_of(), want)
 }
 
+test "apply_unified accepts the git format-patch signature after the last hunk" {
+    let header = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n"
+    let body = "$header-old\n+new\n"
+    assert_same_ok_across_threshold("old\n", "$body-- \n2.54.0\n\n", "new\n")?
+    assert_same_ok_across_threshold("old\n", "$body-- \r\nCustom signature\r\n", "new\n")?
+    // A deletion of "- " has the same bytes inside a hunk.
+    assert_same_ok_across_threshold("- \n", "$header-- \n+new\n", "new\n")?
+    assert is_bad_hunk("old\n", "$body-- extra\n")
+    assert is_bad_hunk("old\n", "$body-- \n")
+    assert is_bad_hunk("old\n", "@@ -1 +1 @@\n-old\n+new\n-- \n")
+    assert is_multi_file("old\n", "$body-- \n2.54.0\n\ndiff --git a/g b/g\n")
+}
+
 test "apply_unified matches outputs and errors across the spare buffer threshold" {
     assert APPLY_SPARE_LIMIT == 67_108_864u64
     assert apply_limit_err("", "", 0) == Option.Some(PatchError.NotAPatch)
