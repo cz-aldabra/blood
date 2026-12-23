@@ -1167,3 +1167,25 @@ test "sibling and ancestor-default help spellings do not suppress unrelated subc
     assert f.contains("-n '__fish_seen_subcommand_from beta' -s h -l help -f -d 'Print help'\n")
     assert f.contains("-n '__fish_seen_subcommand_from gamma' -s h -l help -f -d 'Print help'\n")
 }
+
+test "completion and typo correction agree on the alias that disables breakdown" {
+    let s = cli.root("app", "")
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "breakdown", .Flag, cli.Attrs {
+        role: .Flag { aliases: ["details"], negatable: true, default: .Some("true") },
+    })
+    let spelling = "--no-details"
+    let suggested: Option<str> = try {
+        let _ = cli.matches(s.clone(), ["--nodetails"])?
+        .None
+    } catch {
+        cli.Usage { kind: .Error { err: .UnknownFlag { suggestion, .. } }, .. } => suggestion.clone(),
+        cli.Usage { .. } => .None,
+    }
+    assert suggested == .Some(spelling.clone())
+    if std.os.target_os() != 2u8 {
+        let reply = bash_reply(cli.complete(s, .Bash), ["app", "--no-d"])
+        assert reply == "$spelling\n"
+    }
+    let m = cli.matches(s.clone(), [spelling])?
+    assert cli.texts(m, cli.ROOT_CMD, "breakdown") == ["false"]
+}
