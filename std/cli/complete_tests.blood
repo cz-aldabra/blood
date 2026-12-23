@@ -46,9 +46,36 @@ test "the bash script registers one function and walks the subcommand paths" {
     assert sh.contains("for w in \"$${COMP_WORDS[@]:1:$$((COMP_CWORD - 1))}\"; do\n")
     assert sh.contains("case \"$${path:+$$path }$$w\" in\n")
     assert sh.contains("'add'|'serve'|'serve deploy') path=\"$${path:+$$path }$$w\" ;;\n")
-    assert sh.contains("for cand in '-v' '--verbose' '-d' '--depth' 'add' 'serve' '-h' '--help' '-V' '--version'; do")
+    assert sh.contains("for cand in '-v' '--verbose' '--no-verbose' '-d' '--depth' 'add' 'serve' '-h' '--help' '-V' '--version'; do")
     assert sh.contains("[[ \"$$cand\" == \"$$cur\"* ]] && COMPREPLY+=( \"$$cand\" )")
     assert sh.contains("complete -o default -F _app_complete 'app'\n")
+}
+
+test "shells complete negatable flags and bare aliases only where the parser negates them" {
+    let s = cli.root("app", "")
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "color", .Flag, cli.Attrs {
+        role: .Flag { negatable: true, aliases: ["paint", "-safe", "no-banner", "shade"] },
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "no_shade", .One, cli.Attrs {
+        role: .Option { long: "no-shade" }, help: "Choose a shade.",
+    })
+    let m = cli.matches(s.clone(), ["--no-paint", "--no-shade", "red"])?
+    assert cli.texts(m, cli.ROOT_CMD, "color") == ["false"]
+    assert cli.texts(m, cli.ROOT_CMD, "no_shade") == ["red"]
+    let bash = cli.complete(s, .Bash)
+    let zsh = cli.complete(s, .Zsh)
+    let fish = cli.complete(s, .Fish)
+    assert bash.contains("'--no-color' '--no-paint'")
+    assert zsh.contains("--no-color --no-paint)--no-paint[Disable --color]")
+    assert fish.contains("-l 'no-color' -f") && fish.contains("-l 'no-paint' -f")
+    assert !zsh.contains("--no-shade[") && !fish.contains("-l 'no-shade' -f")
+    if std.os.target_os() != 2u8 {
+        assert bash_reply(bash, ["app", "--no-p"]).contains("--no-paint")
+        if have("fish") { assert fish_candidates(fish, "app --no-p").contains("--no-paint") }
+    }
+    for script in [bash, zsh, fish] {
+        assert !script.contains("no--safe") && !script.contains("no-no-banner")
+    }
 }
 
 test "bash really completes a subcommand's own flags after its word" {
@@ -127,7 +154,8 @@ test "a completion word list never re-expands: a shell substitution stays litera
 test "the zsh script opens with #compdef and ends by invoking its function" {
     let z: str = cli.complete(demo(), cli.Shell.Zsh)
     assert z.starts_with("#compdef app\n")
-    assert z.contains("'(-v --verbose)-v[Print more.]' '(-v --verbose)--verbose[Print more.]' \\\n")
+    assert z.contains("'(-v --verbose --no-verbose)-v[Print more.]' '(-v --verbose --no-verbose)--verbose[Print more.]'")
+    assert z.contains("'(-v --verbose --no-verbose)--no-verbose[Disable --verbose]'")
     assert z.contains("_describe -t commands 'app command' commands")
     assert z.contains("case $$words[1] in")
     assert z.ends_with("_app_complete \"$$@\"\n")

@@ -211,8 +211,23 @@ priv struct ActiveOption {
     priv spellings: Vec<str>,
 }
 
+/// Generated negations that the parser resolves to this flag. A direct option can claim
+/// `--no-name`, and exact-token aliases never generate a negation.
+priv fn cmpl_negations(s: cli.Spec, path: Vec<u64>, ai: u64) -> Vec<str> {
+    let .Flag { long, aliases, negatable: true, .. } = s.args[ai].form else { return [] }
+    let out: Vec<str> = []
+    for i in 0..(aliases.len() + 1) {
+        let name = if i == 0 { long } else { aliases[i - 1] }
+        let neg = "no-$name"
+        if lookup_long_direct_or_gen(s, path, neg) is .Some(.Negated { arg }) && arg == ai {
+            cmpl_push(mut out, "--$neg")
+        }
+    }
+    out
+}
+
 /// Every word a shell may offer at command `cmd` (including its `default_child` chain): its short
-/// and long flags, aliases and child command names, plus `-h`/`--help` and, at the root,
+/// and long flags, negations, aliases and child command names, plus `-h`/`--help` and, at the root,
 /// `-V`/`--version` when the spec has one and no spelling in `cmd`, an ancestor, or its
 /// `default_child` chain claims it.
 priv fn complete_words(s: cli.Spec, cmd: cli.CmdId) -> Vec<str> {
@@ -220,8 +235,10 @@ priv fn complete_words(s: cli.Spec, cmd: cli.CmdId) -> Vec<str> {
     let out: Vec<str> = []
     let seen: Set<str> = Set.new()
     let chain: Vec<u64> = cmd_default_chain(s, c)
+    let path = cmd_path_ids(s, c)
     for scope in chain {
-        for a in s.args {
+        for ai in 0..s.args.len() {
+            let a = s.args[ai]
             if a.cmd == scope {
                 match a.form {
                     ArgForm.Positional => (),
@@ -236,6 +253,9 @@ priv fn complete_words(s: cli.Spec, cmd: cli.CmdId) -> Vec<str> {
                             } else {
                                 cmpl_push_seen(mut out, mut seen, "--$alias")
                             }
+                        }
+                        for neg in cmpl_negations(s, path, ai) {
+                            cmpl_push_seen(mut out, mut seen, neg)
                         }
                     },
                 }

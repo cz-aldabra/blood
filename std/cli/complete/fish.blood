@@ -79,8 +79,10 @@ priv fn fish_entries(s: cli.Spec, cmd: u64) -> str {
     let cp: str = "complete -c '${cmpl_fish(prog)}'"
     let cond: str = fish_condition(s, cmd)
     let chain: Vec<u64> = cmd_default_chain(s, cmd)
+    let path = cmd_path_ids(s, cmd)
     for scope in chain {
-        for a in s.args {
+        for ai in 0..s.args.len() {
+            let a = s.args[ai]
             if a.cmd == scope {
                 match a.form {
                     ArgForm.Positional => {
@@ -97,6 +99,9 @@ priv fn fish_entries(s: cli.Spec, cmd: u64) -> str {
                         out.push(line)
                         for alias in aliases {
                             out.push(fish_alias_entry(cp, cond, alias, desc, false, ArgHint {}))
+                        }
+                        for neg in cmpl_negations(s, path, ai) {
+                            out.push(fish_alias_entry(cp, cond, neg, cmpl_fish("Disable --$long"), false, ArgHint {}))
                         }
                     },
                     ArgForm.Option { short, long, aliases, .. } => {
