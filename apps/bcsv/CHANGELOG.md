@@ -6,6 +6,8 @@ prints is the one this file names.
 
 ## Unreleased
 
+- Fixed `stats` reporting infinite or zero population standard deviation when only the
+  intermediate squared differences overflowed or underflowed.
 - Added `index [-o|--output PATH] [--stride N] FILE` to build a compact row-offset sidecar index
   (default `FILE.idx`, `--stride 256`; supports `--jobs N`).
 - Removed `--self-update` (releases are installed and upgraded via package managers or release

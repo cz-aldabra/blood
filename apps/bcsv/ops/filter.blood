@@ -297,6 +297,7 @@ pub fn row_matches_hint(data: [u8], spans: Vec<csv.FieldSpan>, c: u64, in_opts: 
 /// parallel merge keep `m2`/`stddev` exact near `10^15` or `2^51`, while
 /// unshifted Neumaier summation `(sum, sum_comp)` keeps `sum`/`mean` exact
 /// under both tight clustering and large mixed-sign cancellation (e.g. `[4e15, -4e15, 1]`).
+/// Only anchor, mean_off and m2 use scaled units. The extrema and sums stay in input units.
 @derive(Copy)
 struct Moments {
     n: u64 = 0
@@ -310,10 +311,25 @@ struct Moments {
 }
 
 priv const F64_MAX: f64 = 1.7976931348623157e308
-priv const HALF_MAX: f64 = F64_MAX * 0.5
 
-priv fn clamp_half_f64(v: f64) -> f64 {
-    if v > HALF_MAX { HALF_MAX } else if v < -HALF_MAX { -HALF_MAX } else { v }
+/// As in std.f64.hypot, scale by exact powers of two before squaring. The largest
+/// scaled magnitude is below 2^424, leaving room to sum up to 2^64 squared differences.
+/// Scaling tiny inputs up also keeps the square of the smallest subnormal representable.
+@inline
+priv fn Moments.scale(a: Moments) -> f64 {
+    let largest = if -a.min > a.max { -a.min } else { a.max }
+    if largest > 1e120 { return std.f64.from_bits(0x1a70_0000_0000_0000u64) } // 2^-600
+    if largest < 1e-120 { return std.f64.from_bits(0x6570_0000_0000_0000u64) } // 2^600
+    1.0
+}
+
+/// A growing range can only decrease the scale. Convert in steps because
+/// the ratio of the smallest scale to the largest would round to zero.
+@cold
+priv fn Moments.rescale(mut a: Moments, old: f64, next: f64) {
+    a.anchor = a.anchor / old * next
+    a.mean_off = a.mean_off / old * next
+    a.m2 = a.m2 / old * next / old * next
 }
 
 priv fn clamp_finite_f64(v: f64) -> f64 {
@@ -351,22 +367,13 @@ fn Moments.mean_val(a: Moments) -> f64 {
     if m.is_finite() {
         m
     } else {
-        let shifted = a.anchor + a.mean_off
-        if shifted.is_finite() { shifted } else { clamp_finite_f64((a.anchor * 0.5 + a.mean_off * 0.5) * 2.0) }
+        clamp_finite_f64((a.anchor + a.mean_off) / a.scale())
     }
 }
 
-/// Half-scaled Welford fallback used only when `x - anchor` or `dx - mean_off` overflows `f64`.
-/// Re-anchors to `0.0` so the mean stays finite and `m2` saturates to `+inf` instead of `NaN`.
-@cold
-priv fn Moments.add_f64_wide(mut a: Moments, x: f64, n_f: f64) {
-    let ha = clamp_half_f64(a.anchor * 0.5 + a.mean_off * 0.5)
-    let hx = x * 0.5
-    let hdelta = hx - ha
-    let hmean = clamp_half_f64(ha + hdelta / n_f)
-    a.anchor = 0.0
-    a.mean_off = clamp_finite_f64(hmean * 2.0)
-    a.m2 += 4.0 * (hdelta * (hx - hmean))
+priv fn population_stddev(a: Moments) -> f64 {
+    if a.n == 0 || a.m2 <= 0.0 { return 0.0 }
+    clamp_finite_f64((a.m2 / a.n.to_f64()).sqrt() / a.scale())
 }
 
 @inline(always)
@@ -375,27 +382,26 @@ fn Moments.add_f64(mut a: Moments, x: f64) {
     let n0: u64 = a.n
     if n0 == 0u64 {
         a.n = 1u64
-        a.anchor = x
         a.sum = x
         a.sum_comp = 0.0
         a.min = x
         a.max = x
+        a.anchor = x * a.scale()
         a.mean_off = 0.0
         a.m2 = 0.0
         return
     }
+    let old = a.scale()
     if x < a.min { a.min = x }
     if x > a.max { a.max = x }
+    let scale = a.scale()
+    if old != scale { a.rescale(old, scale) }
     a.add_sum(x)
-    let dx = x - a.anchor
+    let dx = x * scale - a.anchor
     let n1: u64 = n0 + 1u64
     a.n = n1
     let n_f: f64 = if n1 <= 9223372036854775807u64 { n1.to_i64().to_f64() } else { n1.to_f64() }
     let delta = dx - a.mean_off
-    if !dx.is_finite() || !delta.is_finite() {
-        a.add_f64_wide(x, n_f)
-        return
-    }
     a.mean_off += delta / n_f
     a.m2 += delta * (dx - a.mean_off)
 }
@@ -648,21 +654,16 @@ fn Moments.merge(mut a: Moments, b: Moments) {
     let n_b = b.n.to_f64()
     let n = a.n + b.n
     let n_f = n.to_f64()
-    let shift = b.anchor - a.anchor
-    let delta = shift + (b.mean_off - a.mean_off)
+    let right = b
+    let sa = a.scale()
+    let sb = b.scale()
+    if sa > sb { a.rescale(sa, sb) }
+    if sb > sa { right.rescale(sb, sa) }
+    let shift = right.anchor - a.anchor
+    let delta = shift + (right.mean_off - a.mean_off)
     let weight = n_b / n_f
-    let next_mean = a.mean_off + delta * weight
-    if delta.is_finite() && next_mean.is_finite() {
-        a.m2 += b.m2 + delta * delta * n_a * weight
-        a.mean_off = next_mean
-    } else {
-        let ha = clamp_half_f64(a.anchor * 0.5 + a.mean_off * 0.5)
-        let hb = clamp_half_f64(b.anchor * 0.5 + b.mean_off * 0.5)
-        let hdelta = hb - ha
-        a.anchor = 0.0
-        a.m2 += b.m2 + (4.0 * hdelta * hdelta) * n_a * weight
-        a.mean_off = clamp_finite_f64(clamp_half_f64(ha + hdelta * weight) * 2.0)
-    }
+    a.m2 += right.m2 + delta * delta * n_a * weight
+    a.mean_off += delta * weight
     a.add_sum(b.sum)
     a.add_sum(b.sum_comp)
     a.n = n
@@ -676,9 +677,8 @@ fn Moments.render(a: Moments) -> str {
         text.push("0,,,,\n")
         return text
     }
-    let var = if a.m2 < 0.0 { 0.0 } else { a.m2 / a.n.to_f64() }
     text.push_f64_shortest(a.total_sum())
-    for x in [a.min, a.max, a.mean_val(), var.sqrt()] {
+    for x in [a.min, a.max, a.mean_val(), population_stddev(a)] {
         text.push(",")
         text.push_f64_shortest(x)
     }

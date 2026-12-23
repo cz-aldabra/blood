@@ -2949,6 +2949,28 @@ test "bcsv index reports physical line and byte offset after post-header comment
     }
 }
 
+test "bcsv stats keeps representable standard deviations for large and tiny values" {
+    for (value, want) in [("1e155", "5e154"), ("1e-200", "5e-201"), ("1e308", "5e307")] {
+        let input = "v\n0\n$value\n"
+        let output = run_stream_text(["stats", "v"], input)?
+        assert output.ends_with(",$want,$want\n")
+    }
+    for x in [1e-200f64, 1e155, 1e308] {
+        let left = Moments {}
+        left.add_f64(0.0)
+        let right = Moments {}
+        right.add_f64(x)
+        let reverse = right
+        reverse.merge(left)
+        left.merge(right)
+        let serial = Moments {}
+        serial.add_f64(x)
+        serial.add_f64(0.0)
+        assert left.render() == serial.render()
+        assert reverse.render() == serial.render()
+    }
+}
+
 test "w33bcsv: Moments stays free of NaN when sum, delta, or merge overflows f64" {
     let m1 = Moments {}
     m1.add_f64(1.0e308)
@@ -2963,13 +2985,13 @@ test "w33bcsv: Moments stays free of NaN when sum, delta, or merge overflows f64
     assert m2.total_sum().is_infinite() && m2.total_sum() < 0.0
     assert m2.mean_val() == -1.0e308
 
-    // Opposite-sign wide inputs overflow dx = x - anchor; mean stays finite and m2 is +inf (not NaN).
+    // The unscaled difference exceeds f64, but its population standard deviation fits.
     let m3 = Moments {}
     m3.add_f64(1.5e308)
     m3.add_f64(-1.5e308)
     assert m3.total_sum() == 0.0
     assert m3.mean_val() == 0.0
-    assert m3.m2.is_infinite() && m3.m2 > 0.0
+    assert population_stddev(m3) == 1.5e308
 
     // Overflowing sum followed by cancellation keeps mean_val positive and total_sum non-NaN.
     let m4 = Moments {}
@@ -2978,20 +3000,20 @@ test "w33bcsv: Moments stays free of NaN when sum, delta, or merge overflows f64
     m4.add_f64(-1.0e308)
     assert !m4.total_sum().is_nan()
     assert m4.mean_val().is_finite() && m4.mean_val() > 3.0e307 && m4.mean_val() < 3.5e307
-    assert m4.m2.is_infinite() && m4.m2 > 0.0
+    assert (population_stddev(m4) / 1e308 - 8.0f64.sqrt() / 3.0).abs() < 1e-14
 
     // Merge of opposite-sign overflowing buckets avoids inf - inf NaN.
     let merged = m1
     merged.merge(m2)
     assert merged.mean_val() == 0.0
     assert merged.total_sum() == 0.0
-    assert merged.m2.is_infinite() && merged.m2 > 0.0
+    assert population_stddev(merged) == 1.0e308
 
     // End-to-end CSV stats avoids NaN on overflowing same-sign column.
     let rendered = run_stream_text(["stats", "v"], "v\n1e308\n1e308\n")?
     assert !rendered.contains("NaN") && !rendered.contains("nan")
 
-    // Guard against ha rounding 1 ULP past HALF_MAX to 2^1023 after >= 2^53 merge doublings.
+    // Guard against rounding beyond the finite range after >= 2^53 merge doublings.
     let big = Moments {}
     big.add_f64(1.7976931348623157e308)
     for _ in 0u64..55u64 {
@@ -3004,11 +3026,11 @@ test "w33bcsv: Moments stays free of NaN when sum, delta, or merge overflows f64
     let wide_add = wide
     wide_add.add_f64(-1.7976931348623157e308)
     assert wide_add.mean_val().is_finite() && wide_add.mean_val() > 1.7e308
-    assert wide_add.m2.is_infinite() && wide_add.m2 > 0.0
+    assert population_stddev(wide_add).is_finite() && population_stddev(wide_add) > 0.0
     let neg_one = Moments {}
     neg_one.add_f64(-1.7976931348623157e308)
     let wide_merge = wide
     wide_merge.merge(neg_one)
     assert wide_merge.mean_val().is_finite() && wide_merge.mean_val() > 1.7e308
-    assert wide_merge.m2.is_infinite() && wide_merge.m2 > 0.0
+    assert population_stddev(wide_merge).is_finite() && population_stddev(wide_merge) > 0.0
 }
