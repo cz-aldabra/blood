@@ -298,6 +298,20 @@ test "suggestions pick the closest flag and subcommand" {
     assert cli.error_tests.sub_suggestion(a, ["nope"]) is Option.None
 }
 
+test "typos in a negatable flag's alias suggest the spelling that disables it" {
+    let s = cli.root("viewer", "")
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "breakdown", .Flag, cli.Attrs {
+        role: .Flag { aliases: ["details", "-safe", "no-banner"], negatable: true },
+    })
+    let m = cli.matches(s.clone(), ["--no-details"])?
+    assert cli.texts(m, cli.ROOT_CMD, "breakdown") == ["false"]
+    assert flag_suggestion(s, ["--nodetails"]) == .Some("--no-details")
+    assert flag_suggestion(s, ["--no-detials"]) == .Some("--no-details")
+    // Exact tokens and names already starting with no- have no generated negation.
+    assert flag_suggestion(s, ["--no--saf"]) is .None
+    assert flag_suggestion(s, ["--no-no-banne"]) is .None
+}
+
 /// A negation an author spells by hand is a flag a token can misspell, and a command the entered
 /// path routes into through its default action owns options a typo at the parent still meant.
 test "a hand-written negation and a default action's options are suggested" {

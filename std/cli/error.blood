@@ -207,8 +207,8 @@ priv fn Suggest.answer(near: Suggest) -> Option<str> {
 /// ancestors (the matcher looks up the entered path innermost first), or a command the entered
 /// path routes into through its default action (`lens --serve` is `lens open --serve`).
 /// The closest long option of `cmd` (or of one of its ancestors) to `name`, a bare spelling
-/// without dashes, written as a renderer names it (`--verbose`): every long name, plain alias
-/// and `--no-<long>` negation is a candidate, within the suggestion cap's budget for its length.
+/// without dashes, written as a renderer names it (`--verbose`). Long names, plain aliases and
+/// their `--no-` forms are candidates within the suggestion cap's budget for their length.
 /// `allow_exact` offers the query itself when only its dashes were wrong.
 priv fn suggest_long_in(s: cli.Spec, cmd: cli.CmdId, name: str, allow_exact: bool) -> Option<str> {
     if name.len == 0 || name.len > MAX_SUGGEST_LEN { return .None }
@@ -237,7 +237,14 @@ priv fn suggest_long_in(s: cli.Spec, cmd: cli.CmdId, name: str, allow_exact: boo
             ArgForm.Flag { long, aliases, negatable, .. } => {
                 Suggest.offer(mut near, long)
                 for alias in aliases { Suggest.offer(mut near, alias) }
-                if negatable && long.len > 0 { Suggest.offer(mut near, "no-$long") }
+                if negatable {
+                    if long.len > 0 { Suggest.offer(mut near, "no-$long") }
+                    for alias in aliases {
+                        if !alias.is_empty() && !cli.internal.is_exact_alias(alias) && !alias.starts_with("no-") {
+                            Suggest.offer(mut near, "no-$alias")
+                        }
+                    }
+                }
             },
         }
     }
